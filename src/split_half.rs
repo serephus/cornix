@@ -13,6 +13,7 @@ use fixed::traits::ToFixed;
 
 use crate::config::{HALF_DUPLEX_BAUD, HALF_DUPLEX_TURNAROUND_US, KEY_LED_COUNT};
 use crate::layout::KeyEvent;
+use crate::leds;
 
 const START0: u8 = 0xAA;
 const START1: u8 = 0x55;
@@ -190,10 +191,13 @@ impl HalfDuplex {
 #[embassy_executor::task]
 pub async fn central_poll_task(
     mut hd: HalfDuplex,
-    leds: &'static Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4>,
+    leds: &'static Channel<CriticalSectionRawMutex, leds::Frame, 4>,
     events: &'static Channel<CriticalSectionRawMutex, KeyEvent, 16>,
 ) -> ! {
-    let mut last_leds = [0u8; KEY_LED_COUNT];
+    let mut last_frame = leds::Frame {
+        brightness: [0u8; KEY_LED_COUNT],
+        color: (0, 0, 0),
+    };
     let mut led_gen = 0u8;
     let mut acked_led = u8::MAX;
     let mut ack = 0u16;
@@ -201,8 +205,8 @@ pub async fn central_poll_task(
     loop {
         let mut changed = false;
         while let Ok(next) = leds.try_receive() {
-            if next != last_leds {
-                last_leds = next;
+            if next != last_frame {
+                last_frame = next;
                 changed = true;
             }
         }
@@ -210,14 +214,19 @@ pub async fn central_poll_task(
             led_gen = led_gen.wrapping_add(1);
         }
 
-        let mut payload = [0u8; 4 + KEY_LED_COUNT];
+        let mut payload = [0u8; 4 + leds::FRAME_LEN];
         payload[0..2].copy_from_slice(&ack.to_le_bytes());
         payload[2] = led_gen;
         let include_leds = led_gen != acked_led;
         payload[3] = if include_leds { POLL_FLAG_LEDS } else { 0 };
         let payload_len = if include_leds {
-            payload[4..].copy_from_slice(&last_leds);
-            4 + KEY_LED_COUNT
+            payload[4..4 + KEY_LED_COUNT].copy_from_slice(&last_frame.brightness);
+            payload[4 + KEY_LED_COUNT..4 + leds::FRAME_LEN].copy_from_slice(&[
+                last_frame.color.0,
+                last_frame.color.1,
+                last_frame.color.2,
+            ]);
+            4 + leds::FRAME_LEN
         } else {
             4
         };
@@ -247,7 +256,7 @@ pub async fn central_poll_task(
 #[embassy_executor::task]
 pub async fn peripheral_poll_task(
     mut hd: HalfDuplex,
-    leds: &'static Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4>,
+    leds: &'static Channel<CriticalSectionRawMutex, leds::Frame, 4>,
     events: &'static Channel<CriticalSectionRawMutex, KeyEvent, 16>,
 ) -> ! {
     let mut in_flight = [0u8; 4 + 16];
@@ -265,11 +274,16 @@ pub async fn peripheral_poll_task(
             let ack = u16::from_le_bytes([frame.data[0], frame.data[1]]);
             let led_gen = frame.data[2];
             let flags = frame.data[3];
-            if flags & POLL_FLAG_LEDS != 0 && frame.len >= 4 + KEY_LED_COUNT {
-                let mut frame_leds = [0u8; KEY_LED_COUNT];
-                frame_leds.copy_from_slice(&frame.data[4..4 + KEY_LED_COUNT]);
+            if flags & POLL_FLAG_LEDS != 0 && frame.len >= 4 + leds::FRAME_LEN {
+                let mut brightness = [0u8; KEY_LED_COUNT];
+                brightness.copy_from_slice(&frame.data[4..4 + KEY_LED_COUNT]);
+                let color = (
+                    frame.data[4 + KEY_LED_COUNT],
+                    frame.data[5 + KEY_LED_COUNT],
+                    frame.data[6 + KEY_LED_COUNT],
+                );
                 last_led_gen = led_gen;
-                leds.try_send(frame_leds).ok();
+                leds.try_send(leds::Frame { brightness, color }).ok();
             }
 
             if waiting_ack && ack == in_flight_seq {
