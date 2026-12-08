@@ -11,6 +11,7 @@ use static_cell::StaticCell;
 
 use crate::config::{KEY_LED_COUNT, SPLIT_BAUDRATE};
 use crate::layout::KeyEvent;
+use crate::leds;
 
 const START0: u8 = 0xAA;
 const START1: u8 = 0x55;
@@ -45,7 +46,7 @@ pub fn setup(
 
 enum Frame {
     Key(KeyEvent),
-    Leds([u8; KEY_LED_COUNT]),
+    Leds(leds::Frame),
 }
 
 async fn read_byte(rx: &mut BufferedUartRx) -> u8 {
@@ -68,17 +69,17 @@ async fn read_frame(rx: &mut BufferedUartRx) -> Frame {
 
         let kind = read_byte(rx).await;
         let len = read_byte(rx).await as usize;
-        if len > KEY_LED_COUNT || (kind != TYPE_KEY && kind != TYPE_LEDS) {
+        if len > leds::FRAME_LEN || (kind != TYPE_KEY && kind != TYPE_LEDS) {
             continue;
         }
 
-        let mut payload = [0u8; KEY_LED_COUNT];
+        let mut payload = [0u8; leds::FRAME_LEN];
         for slot in payload.iter_mut().take(len) {
             *slot = read_byte(rx).await;
         }
         let crc = read_byte(rx).await;
 
-        let mut check = [0u8; 2 + KEY_LED_COUNT];
+        let mut check = [0u8; 2 + leds::FRAME_LEN];
         check[0] = kind;
         check[1] = len as u8;
         check[2..2 + len].copy_from_slice(&payload[..len]);
@@ -93,10 +94,15 @@ async fn read_frame(rx: &mut BufferedUartRx) -> Frame {
                     pressed: payload[1] != 0,
                 });
             }
-            (TYPE_LEDS, KEY_LED_COUNT) => {
-                let mut leds = [0u8; KEY_LED_COUNT];
-                leds.copy_from_slice(&payload);
-                return Frame::Leds(leds);
+            (TYPE_LEDS, leds::FRAME_LEN) => {
+                let mut brightness = [0u8; KEY_LED_COUNT];
+                brightness.copy_from_slice(&payload[..KEY_LED_COUNT]);
+                let color = (
+                    payload[KEY_LED_COUNT],
+                    payload[KEY_LED_COUNT + 1],
+                    payload[KEY_LED_COUNT + 2],
+                );
+                return Frame::Leds(leds::Frame { brightness, color });
             }
             _ => continue,
         }
@@ -128,18 +134,28 @@ async fn write_key(tx: &mut BufferedUartTx, event: KeyEvent) {
     let _ = tx.write_all(&frame).await;
 }
 
-async fn write_leds(tx: &mut BufferedUartTx, leds: &[u8; KEY_LED_COUNT]) {
-    let mut frame = [0u8; 2 + 2 + KEY_LED_COUNT + 1];
+async fn write_leds(tx: &mut BufferedUartTx, value: &leds::Frame) {
+    let mut frame = [0u8; 2 + 2 + leds::FRAME_LEN + 1];
     frame[0] = START0;
     frame[1] = START1;
     frame[2] = TYPE_LEDS;
-    frame[3] = KEY_LED_COUNT as u8;
-    frame[4..4 + KEY_LED_COUNT].copy_from_slice(leds);
+    frame[3] = leds::FRAME_LEN as u8;
+    frame[4..4 + KEY_LED_COUNT].copy_from_slice(&value.brightness);
+    frame[4 + KEY_LED_COUNT..4 + leds::FRAME_LEN].copy_from_slice(&[
+        value.color.0,
+        value.color.1,
+        value.color.2,
+    ]);
 
-    let mut check = [0u8; 2 + KEY_LED_COUNT];
+    let mut check = [0u8; 2 + leds::FRAME_LEN];
     check[0] = TYPE_LEDS;
-    check[1] = KEY_LED_COUNT as u8;
-    check[2..].copy_from_slice(leds);
+    check[1] = leds::FRAME_LEN as u8;
+    check[2..2 + KEY_LED_COUNT].copy_from_slice(&value.brightness);
+    check[2 + KEY_LED_COUNT..2 + leds::FRAME_LEN].copy_from_slice(&[
+        value.color.0,
+        value.color.1,
+        value.color.2,
+    ]);
     let crc = crc8(&check);
     frame[frame.len() - 1] = crc;
 
@@ -160,7 +176,7 @@ pub async fn key_tx_task(
 #[embassy_executor::task]
 pub async fn led_tx_task(
     mut tx: BufferedUartTx,
-    leds: &'static Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4>,
+    leds: &'static Channel<CriticalSectionRawMutex, leds::Frame, 4>,
 ) {
     loop {
         let frame = leds.receive().await;
@@ -183,7 +199,7 @@ pub async fn key_rx_task(
 #[embassy_executor::task]
 pub async fn led_rx_task(
     mut rx: BufferedUartRx,
-    leds: &'static Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4>,
+    leds: &'static Channel<CriticalSectionRawMutex, leds::Frame, 4>,
 ) {
     loop {
         if let Frame::Leds(frame) = read_frame(&mut rx).await {

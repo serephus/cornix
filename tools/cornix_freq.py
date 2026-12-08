@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Dump or back up cornix lifetime key counters over USB CDC.
+"""Dump, back up, clear, or recolor cornix over its USB CDC interface.
 
 Examples:
     tools/cornix_freq.py
     tools/cornix_freq.py --json
     tools/cornix_freq.py backup
     tools/cornix_freq.py backup --directory ~/key-stats
+    tools/cornix_freq.py color
+    tools/cornix_freq.py color green
+    tools/cornix_freq.py color next
+    tools/cornix_freq.py clear
     tools/cornix_freq.py dump --port /dev/ttyACM0
 """
 
@@ -38,12 +42,12 @@ def find_port(explicit: str | None) -> str:
     raise SystemExit("cornix serial device not found; pass --port")
 
 
-def request_dump(port: str, timeout: float) -> bytes:
+def request(port: str, command: str, timeout: float) -> bytes:
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
     try:
         tty.setraw(fd)
         termios.tcflush(fd, termios.TCIFLUSH)
-        os.write(fd, b"dump\n")
+        os.write(fd, command.encode("ascii") + b"\n")
 
         deadline = time.monotonic() + timeout
         response = bytearray()
@@ -66,6 +70,14 @@ def request_dump(port: str, timeout: float) -> bytes:
         os.close(fd)
 
 
+def response_text(raw: bytes) -> str:
+    for line in raw.splitlines():
+        text = line.decode("ascii", "replace").strip()
+        if text:
+            return text
+    raise ValueError(f"empty response: {raw!r}")
+
+
 def parse_response(raw: bytes) -> tuple[int, list[int]]:
     for line in raw.splitlines():
         parts = line.strip().split()
@@ -84,7 +96,7 @@ def parse_response(raw: bytes) -> tuple[int, list[int]]:
 
 
 def write_csv(stream, counts: list[int]) -> None:
-    writer = csv.writer(stream)
+    writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(["index", "count"])
     for index, count in enumerate(counts):
         writer.writerow([index, count])
@@ -95,15 +107,36 @@ def write_json(stream, total: int, counts: list[int]) -> None:
     stream.write("\n")
 
 
+def backup_path(args: argparse.Namespace) -> str:
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    suffix = "json" if args.json else "csv"
+    return os.path.join(args.directory, f"cornix-freq-{stamp}.{suffix}")
+
+
+def write_counts(
+    path: str, as_json: bool, total: int, counts: list[int]
+) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", newline="") as stream:
+        if as_json:
+            write_json(stream, total, counts)
+        else:
+            write_csv(stream, counts)
+    print(path, file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Dump or back up cornix lifetime key counters over USB CDC.",
+        description="Dump, back up, clear, or recolor cornix over USB CDC.",
         epilog=(
             "examples:\n"
             "  tools/cornix_freq.py\n"
             "  tools/cornix_freq.py --json\n"
             "  tools/cornix_freq.py backup\n"
             "  tools/cornix_freq.py backup --directory ~/key-stats\n"
+            "  tools/cornix_freq.py color green\n"
+            "  tools/cornix_freq.py color next\n"
+            "  tools/cornix_freq.py clear\n"
             "  tools/cornix_freq.py dump --port /dev/ttyACM0\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -111,9 +144,14 @@ def main() -> None:
     parser.add_argument(
         "command",
         nargs="?",
-        choices=("dump", "backup"),
+        choices=("dump", "backup", "clear", "color"),
         default="dump",
-        help="dump to stdout (default), or write a timestamped backup file",
+        help="action to perform (default: dump)",
+    )
+    parser.add_argument(
+        "value",
+        nargs="?",
+        help="color name or RRGGBB for the 'color' command",
     )
     parser.add_argument("--port", help="serial device; autodetects cornix by default")
     parser.add_argument(
@@ -122,27 +160,50 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="emit JSON instead of CSV")
     parser.add_argument("--output", help="write to this path instead of stdout")
     parser.add_argument(
-        "--directory", default=".", help="directory for 'backup' files"
+        "--directory", default=".", help="directory for backup files"
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="clear without writing a backup first"
     )
     args = parser.parse_args()
 
+    if args.value and args.command != "color":
+        parser.error("a value is only valid with the 'color' command")
+
     port = find_port(args.port)
-    total, counts = parse_response(request_dump(port, args.timeout))
+
+    if args.command == "color":
+        command = "color" if not args.value else f"color {args.value}"
+        text = response_text(request(port, command, args.timeout))
+        if not text.startswith("OK color "):
+            raise SystemExit(text)
+        color = text.split()[-1]
+        if args.json:
+            json.dump({"color": color}, sys.stdout)
+            print()
+        else:
+            print(color)
+        return
+
+    if args.command == "clear":
+        total, counts = parse_response(request(port, "dump", args.timeout))
+        if not args.force:
+            path = args.output or backup_path(args)
+            write_counts(path, args.json, total, counts)
+        text = response_text(request(port, "clear confirm", args.timeout))
+        if text != "OK cleared":
+            raise SystemExit(f"clear failed: {text}")
+        print("OK cleared")
+        return
+
+    total, counts = parse_response(request(port, "dump", args.timeout))
 
     output = args.output
     if args.command == "backup" and not output:
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        suffix = "json" if args.json else "csv"
-        output = os.path.join(args.directory, f"cornix-freq-{stamp}.{suffix}")
+        output = backup_path(args)
 
     if output:
-        os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-        with open(output, "w", newline="") as stream:
-            if args.json:
-                write_json(stream, total, counts)
-            else:
-                write_csv(stream, counts)
-        print(output, file=sys.stderr)
+        write_counts(output, args.json, total, counts)
     elif args.json:
         write_json(sys.stdout, total, counts)
     else:

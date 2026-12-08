@@ -8,7 +8,8 @@ Small from-scratch Rust firmware for the Corne v4.1 (RP2040).
 - Static Norman keymap in `src/keymap.rs`.
 - Per-key backlight scaled by lifetime key frequency.
 - Persistent counters in the last 16 KB of flash.
-- Green `#00ff30` lighting, total-normalized with `B_MAX = 80` and `BRIGHTNESS_DIVISOR = 3`.
+- Green `#00ff30` default lighting, total-normalized with `B_MAX = 80` and
+  `BRIGHTNESS_DIVISOR = 3`. color is switchable over USB.
 - USB CDC serial export of live counters on the main half.
 
 ## Build
@@ -65,12 +66,19 @@ Counters are stored on the active main half. Switching which half is main uses t
 The main half exposes a USB CDC serial interface in addition to the keyboard. It accepts line-based commands:
 
 ```text
-dump        # response: OK CORNIX_FREQ 1 <total> <c0> ... <c41>
-freq        # alias for dump
-help        # list commands
+dump                # response: OK CORNIX_FREQ 1 <total> <c0> ... <c41>
+freq                # alias for dump
+help                # list commands
+color               # show the current LED color
+color next          # cycle through presets
+color green         # presets: green, red, blue, white, amber, cyan, off
+color 3366ff        # custom RRGGBB
+clear confirm       # zero the counters (clear alone is rejected)
 ```
 
 Index order matches `src/keymap.rs`: 0–20 are the left half, 21–41 the right half.
+
+`color` is runtime-only; a reboot returns to `LED_COLOR` from `src/config.rs`. The color is carried in the split LED frame, so both halves change together. `clear confirm` zeroes RAM immediately and queues a flash save through the normal storage path.
 
 Use the included host tool (Python 3, no extra packages):
 
@@ -84,6 +92,14 @@ tools/cornix_freq.py --json
 # timestamped backup file
 tools/cornix_freq.py backup
 tools/cornix_freq.py backup --directory ~/key-stats
+
+# LED color
+tools/cornix_freq.py color
+tools/cornix_freq.py color green
+tools/cornix_freq.py color next
+
+# clear (backs up first; use --force to skip)
+tools/cornix_freq.py clear
 
 # explicit port
 tools/cornix_freq.py dump --port /dev/ttyACM0
@@ -107,7 +123,7 @@ Edit `src/config.rs`:
 
 - `B_MAX` — maximum per-key brightness
 - `BRIGHTNESS_DIVISOR` — total-normalization divisor; higher values dim the average key but raise the count at which a key saturates
-- `LED_COLOR` — RGB color
+- `LED_COLOR` — default RGB color (USB `color` overrides it until reboot)
 - `HALF_DUPLEX_BAUD` — v4.1 split speed
 - `HALF_DUPLEX_TURNAROUND_US` — v4.1 poll turnaround delay (default 1000)
 - `FLUSH_INTERVAL_SECS` — counter save interval
