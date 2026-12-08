@@ -88,13 +88,6 @@
           };
           pr = {
             enforcement = "active";
-            bypass_actors = [
-              {
-                actor_id = 10562;
-                actor_type = "integration";
-                bypass_mode = "exempt";
-              }
-            ];
             conditions.ref_name.include = [ "~DEFAULT_BRANCH" ];
             rules = [
               {
@@ -103,8 +96,7 @@
                   do_not_enforce_on_create = true;
                   strict_required_status_checks_policy = true;
                   required_status_checks = [
-                    { "context" = "ubuntu-latest-thumbv6m-none-eabi-stable"; }
-                    { "context" = "Mergify Merge Protections"; integration_id = 10562; }
+                    { context = "anastome"; integration_id = 6070591; }
                   ];
                 };
               }
