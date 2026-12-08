@@ -2,16 +2,16 @@
 #![no_main]
 
 use cornix::board;
-use cornix::config::{FLUSH_INTERVAL_SECS, KEY_COUNT, KEY_LED_COUNT};
+use cornix::config::{FLUSH_INTERVAL_SECS, KEY_COUNT};
 use cornix::freq::Frequency;
 use cornix::layout::{HidReport, KeyEvent, LayerState, PressResult};
 #[cfg(feature = "v4_0")]
 use cornix::split;
 #[cfg(not(feature = "v4_0"))]
 use cornix::split_half;
-use cornix::{leds, matrix, recovery, storage, usb};
+use cornix::{export, leds, matrix, recovery, storage, usb};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_rp::gpio::{Input, Pull};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -21,13 +21,14 @@ use embassy_time::{Duration, Instant, Ticker, Timer};
 use panic_halt as _;
 
 static KEY_EVENTS: Channel<CriticalSectionRawMutex, KeyEvent, 16> = Channel::new();
-static LOCAL_LEDS: Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4> = Channel::new();
-static REMOTE_LEDS: Channel<CriticalSectionRawMutex, [u8; KEY_LED_COUNT], 4> = Channel::new();
+static LOCAL_LEDS: Channel<CriticalSectionRawMutex, leds::Frame, 4> = Channel::new();
+static REMOTE_LEDS: Channel<CriticalSectionRawMutex, leds::Frame, 4> = Channel::new();
 static HID_REPORTS: Signal<CriticalSectionRawMutex, [u8; 8]> = Signal::new();
 static SAVES: Channel<CriticalSectionRawMutex, [u32; KEY_COUNT], 2> = Channel::new();
 
 fn send_leds(freq: &Frequency, is_left: bool) {
     let brightness = freq.brightness();
+    let color = leds::color();
     let (local, remote) = if is_left {
         (
             board::left_leds(&brightness),
@@ -39,8 +40,18 @@ fn send_leds(freq: &Frequency, is_left: bool) {
             board::left_leds(&brightness),
         )
     };
-    LOCAL_LEDS.try_send(local).ok();
-    REMOTE_LEDS.try_send(remote).ok();
+    LOCAL_LEDS
+        .try_send(leds::Frame {
+            brightness: local,
+            color,
+        })
+        .ok();
+    REMOTE_LEDS
+        .try_send(leds::Frame {
+            brightness: remote,
+            color,
+        })
+        .ok();
 }
 
 fn send_report(report: HidReport) {
@@ -48,6 +59,13 @@ fn send_report(report: HidReport) {
     bytes[0] = report.modifiers;
     bytes[2..8].copy_from_slice(&report.keys);
     HID_REPORTS.signal(bytes);
+}
+
+async fn clear_counters(freq: &mut Frequency, is_left: bool) {
+    freq.reset();
+    export::publish(&freq.counts);
+    SAVES.send([0; KEY_COUNT]).await;
+    send_leds(freq, is_left);
 }
 
 #[embassy_executor::task]
@@ -61,6 +79,7 @@ async fn storage_task(mut storage: storage::Storage) -> ! {
 #[embassy_executor::task]
 async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
     let mut freq = Frequency::new(initial);
+    export::publish(&freq.counts);
     let mut layout = LayerState::new();
     let mut ticker = Ticker::every(Duration::from_secs(1));
     let mut last_activity = Instant::now();
@@ -69,11 +88,18 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
     send_leds(&freq, is_left);
 
     loop {
-        match select(KEY_EVENTS.receive(), ticker.next()).await {
-            Either::First(event) => {
+        match select3(
+            KEY_EVENTS.receive(),
+            ticker.next(),
+            export::CONTROL.receive(),
+        )
+        .await
+        {
+            Either3::First(event) => {
                 last_activity = Instant::now();
                 if event.pressed {
                     freq.press(event.key as usize);
+                    export::publish(&freq.counts);
                     match layout.press(event.key as usize) {
                         PressResult::None => {}
                         PressResult::Report => send_report(layout.report()),
@@ -86,8 +112,7 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                             cortex_m::peripheral::SCB::sys_reset();
                         }
                         PressResult::Clear => {
-                            freq.reset();
-                            SAVES.send([0; KEY_COUNT]).await;
+                            clear_counters(&mut freq, is_left).await;
                         }
                     }
                     send_leds(&freq, is_left);
@@ -95,7 +120,7 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                     send_report(layout.report());
                 }
             }
-            Either::Second(_) => {
+            Either3::Second(_) => {
                 send_leds(&freq, is_left);
                 let now = Instant::now();
                 let can_save = last_save.is_none_or(|last| {
@@ -110,6 +135,13 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                     last_save = Some(now);
                 }
             }
+            Either3::Third(control) => match control {
+                export::Control::Clear => {
+                    clear_counters(&mut freq, is_left).await;
+                    export::CLEAR_DONE.signal(());
+                }
+                export::Control::RefreshLeds => send_leds(&freq, is_left),
+            },
         }
     }
 }
@@ -155,6 +187,7 @@ async fn main(spawner: Spawner) {
 
     if is_central {
         let (storage, counts) = storage::Storage::open(p.FLASH);
+        export::publish(&counts);
         spawner.spawn(usb::usb_task(p.USB, &HID_REPORTS).unwrap());
         spawner.spawn(leds::led_task(leds, &LOCAL_LEDS).unwrap());
 

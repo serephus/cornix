@@ -10,7 +10,6 @@
       url = "github:nix-community/crate2nix";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.cachix.inputs.nixpkgs.follows = "nixpkgs";
-      inputs.cachix.inputs.git-hooks.inputs.gitignore.follows = "crate2nix/pre-commit-hooks/gitignore";
     };
     nixit = {
       url = "github:serephus/nixit";
@@ -168,6 +167,17 @@
               elf2uf2-rs target/thumbv6m-none-eabi/release/cornix target/thumbv6m-none-eabi/release/cornix${suffix}.uf2
             '';
           };
+        freqApp = pkgs.writeShellApplication {
+          name = "cornix-freq";
+          runtimeInputs = [ pkgs.python3 ];
+          text = ''
+            if [ ! -f tools/cornix_freq.py ]; then
+              echo "run this from the cornix repository root" >&2
+              exit 1
+            fi
+            exec python3 tools/cornix_freq.py "$@"
+          '';
+        };
         buildV41App = mkBuildApp { name = "cornix-build-v41"; };
         uf2V41App = mkUf2App {
           name = "cornix-uf2-v41";
@@ -220,6 +230,11 @@
             program = "${buildV40App}/bin/cornix-build-v40";
             meta.description = "Build the unified v4.0 fallback firmware";
           };
+          freq = {
+            type = "app";
+            program = "${freqApp}/bin/cornix-freq";
+            meta.description = "Dump or back up cornix key counters over USB CDC";
+          };
         };
         devShells.default =
           with pkgs;
@@ -227,6 +242,7 @@
             name = "cornix";
             buildInputs = [
               rust
+              python3
               probe-rs-tools
               picotool
               elf2uf2-rs
