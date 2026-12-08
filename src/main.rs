@@ -9,7 +9,7 @@ use cornix::layout::{HidReport, KeyEvent, LayerState, PressResult};
 use cornix::split;
 #[cfg(not(feature = "v4_0"))]
 use cornix::split_half;
-use cornix::{leds, matrix, recovery, storage, usb};
+use cornix::{export, leds, matrix, recovery, storage, usb};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_rp::gpio::{Input, Pull};
@@ -61,6 +61,7 @@ async fn storage_task(mut storage: storage::Storage) -> ! {
 #[embassy_executor::task]
 async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
     let mut freq = Frequency::new(initial);
+    export::publish(&freq.counts);
     let mut layout = LayerState::new();
     let mut ticker = Ticker::every(Duration::from_secs(1));
     let mut last_activity = Instant::now();
@@ -74,6 +75,7 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                 last_activity = Instant::now();
                 if event.pressed {
                     freq.press(event.key as usize);
+                    export::publish(&freq.counts);
                     match layout.press(event.key as usize) {
                         PressResult::None => {}
                         PressResult::Report => send_report(layout.report()),
@@ -87,6 +89,7 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                         }
                         PressResult::Clear => {
                             freq.reset();
+                            export::publish(&freq.counts);
                             SAVES.send([0; KEY_COUNT]).await;
                         }
                     }
@@ -155,6 +158,7 @@ async fn main(spawner: Spawner) {
 
     if is_central {
         let (storage, counts) = storage::Storage::open(p.FLASH);
+        export::publish(&counts);
         spawner.spawn(usb::usb_task(p.USB, &HID_REPORTS).unwrap());
         spawner.spawn(leds::led_task(leds, &LOCAL_LEDS).unwrap());
 

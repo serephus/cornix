@@ -2,6 +2,7 @@
 
 pub mod board;
 pub mod config;
+pub mod export;
 pub mod freq;
 pub mod keymap;
 pub mod layout;
