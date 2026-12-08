@@ -8,7 +8,7 @@ Small from-scratch Rust firmware for the Corne v4.1 (RP2040).
 - Static Norman keymap in `src/keymap.rs`.
 - Per-key backlight scaled by lifetime key frequency.
 - Persistent counters in the last 16 KB of flash.
-- Green `#00ff30` default lighting, total-normalized with `B_MAX = 40`; color is switchable over USB.
+- Green `#00ff30` default lighting, total-normalized with `B_MAX = 80` and `BRIGHTNESS_DIVISOR = 3`; color is switchable over USB.
 - USB CDC serial export of live counters on the main half.
 
 ## Build
@@ -121,6 +121,7 @@ Edit `src/keymap.rs`, then rebuild. Layers 0–3 are used; layers 4–5 and tap 
 Edit `src/config.rs`:
 
 - `B_MAX` — maximum per-key brightness
+- `BRIGHTNESS_DIVISOR` — total-normalization divisor; higher values dim the average key but raise the count at which a key saturates
 - `LED_COLOR` — default RGB color (USB `color` overrides it until reboot)
 - `HALF_DUPLEX_BAUD` — v4.1 split speed
 - `HALF_DUPLEX_TURNAROUND_US` — v4.1 poll turnaround delay (default 1000)

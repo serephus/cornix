@@ -3,7 +3,11 @@ pub const KEY_LED_COUNT: usize = 21;
 pub const LED_COUNT: usize = 23;
 pub const LAYERS: usize = 4;
 
-pub const B_MAX: u8 = 40;
+/// Maximum per-key brightness value.
+pub const B_MAX: u8 = 80;
+/// Total-normalization divisor. The average key is B_MAX / BRIGHTNESS_DIVISOR.
+/// A key clamps at count >= BRIGHTNESS_DIVISOR * total / KEY_COUNT.
+pub const BRIGHTNESS_DIVISOR: u64 = 3;
 pub const LED_COLOR: (u8, u8, u8) = (0x00, 0xFF, 0x30);
 pub const FLUSH_INTERVAL_SECS: u64 = 60;
 pub const SCAN_INTERVAL_MS: u64 = 1;

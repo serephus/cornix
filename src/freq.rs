@@ -1,4 +1,4 @@
-use crate::config::{B_MAX, KEY_COUNT};
+use crate::config::{B_MAX, BRIGHTNESS_DIVISOR, KEY_COUNT};
 
 pub struct Frequency {
     pub counts: [u32; KEY_COUNT],
@@ -39,7 +39,7 @@ impl Frequency {
             return out;
         }
 
-        let denominator = self.total * 2;
+        let denominator = self.total * BRIGHTNESS_DIVISOR;
         for (index, &count) in self.counts.iter().enumerate() {
             let scaled = B_MAX as u64 * KEY_COUNT as u64 * count as u64 / denominator;
             out[index] = scaled.min(B_MAX as u64) as u8;
