@@ -1,11 +1,13 @@
-use embassy_futures::join::join;
+use embassy_futures::join::join3;
 use embassy_rp::Peri;
 use embassy_rp::bind_interrupts;
 use embassy_rp::peripherals::USB;
 use embassy_rp::usb as rp_usb;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_usb::class::hid;
+use embassy_usb::class::{cdc_acm, hid};
+
+use crate::export;
 
 bind_interrupts!(struct UsbIrqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
@@ -24,6 +26,7 @@ pub async fn usb_task(
     reports: &'static Signal<CriticalSectionRawMutex, [u8; 8]>,
 ) {
     let mut hid_state = hid::State::new();
+    let mut cdc_state = cdc_acm::State::new();
     let driver = rp_usb::Driver::new(usb, UsbIrqs);
 
     let mut config = embassy_usb::Config::new(0x4653, 0x0004);
@@ -33,7 +36,7 @@ pub async fn usb_task(
     config.max_power = 500;
     config.self_powered = false;
 
-    let mut config_descriptor = [0u8; 256];
+    let mut config_descriptor = [0u8; 512];
     let mut bos_descriptor = [0u8; 256];
     let mut msos_descriptor = [0u8; 256];
     let mut control_buf = [0u8; 64];
@@ -57,14 +60,20 @@ pub async fn usb_task(
     };
 
     let mut writer = hid::HidWriter::<_, 8>::new(&mut builder, &mut hid_state, hid_config);
+    let cdc = cdc_acm::CdcAcmClass::new(&mut builder, &mut cdc_state, 64);
     let mut device = builder.build();
+    let (cdc_tx, cdc_rx) = cdc.split();
 
-    join(device.run(), async {
-        writer.ready().await;
-        loop {
-            let report = reports.wait().await;
-            let _ = writer.write(&report).await;
-        }
-    })
+    join3(
+        device.run(),
+        async {
+            writer.ready().await;
+            loop {
+                let report = reports.wait().await;
+                let _ = writer.write(&report).await;
+            }
+        },
+        export::task(cdc_rx, cdc_tx),
+    )
     .await;
 }

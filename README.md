@@ -9,6 +9,7 @@ Small from-scratch Rust firmware for the Corne v4.1 (RP2040).
 - Per-key backlight scaled by lifetime key frequency.
 - Persistent counters in the last 16 KB of flash.
 - Green `#00ff30` lighting, total-normalized with `B_MAX = 40`.
+- USB CDC serial export of live counters on the main half.
 
 ## Build
 
@@ -58,6 +59,43 @@ Flash the same file to both halves.
 On v4.1, the half with USB plugged in becomes the main/central board; plug only one half into USB. The v4.0 fallback still uses the left half as main, so use the left USB port.
 
 Counters are stored on the active main half. Switching which half is main uses that half's stored counters; they are not merged across halves.
+
+## Export
+
+The main half exposes a USB CDC serial interface in addition to the keyboard. It accepts line-based commands:
+
+```text
+dump        # response: OK CORNIX_FREQ 1 <total> <c0> ... <c41>
+freq        # alias for dump
+help        # list commands
+```
+
+Index order matches `src/keymap.rs`: 0–20 are the left half, 21–41 the right half.
+
+Use the included host tool (Python 3, no extra packages):
+
+```sh
+# CSV to stdout
+tools/cornix_freq.py
+
+# JSON to stdout
+tools/cornix_freq.py --json
+
+# timestamped backup file
+tools/cornix_freq.py backup
+tools/cornix_freq.py backup --directory ~/key-stats
+
+# explicit port
+tools/cornix_freq.py dump --port /dev/ttyACM0
+
+# or through the flake app
+nix run .#freq -- --json
+nix run .#freq -- backup
+```
+
+The tool autodetects `/dev/serial/by-id/usb-*cornix*`, then `/dev/ttyACM*`. On Linux, your user usually needs to be in the `dialout` group to open the port.
+
+The dump is read from RAM, so it includes presses newer than the last flash save. Only the current main half can be exported; dump each half separately if you have used both as main.
 
 ## Keymap
 
