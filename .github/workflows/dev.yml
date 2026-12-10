@@ -54,6 +54,13 @@ jobs:
     - name: Build (v4.0 fallback)
       run: cargo build --release -j4 --features v4_0
 
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   nix-build:
     name: Nix Build
     runs-on: ubuntu-latest
