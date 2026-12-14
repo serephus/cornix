@@ -14,11 +14,13 @@ use crate::leds::{self, Color};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Clear,
+    Import([u32; KEY_COUNT]),
     RefreshLeds,
 }
 
 pub static CONTROL: Channel<CriticalSectionRawMutex, Control, 4> = Channel::new();
 pub static CLEAR_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub static IMPORT_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 const PRESETS: [(&str, Color); 7] = [
     ("green", (0x00, 0xff, 0x30)),
@@ -82,6 +84,23 @@ fn next_color(current: Color) -> Color {
         .position(|&(_, color)| color == current)
         .map_or(0, |index| (index + 1) % PRESETS.len());
     PRESETS[index].1
+}
+
+fn parse_import<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<[u32; KEY_COUNT]> {
+    let total = args.next()?.parse::<u64>().ok()?;
+    let mut counts = [0u32; KEY_COUNT];
+    let mut sum = 0u64;
+
+    for slot in &mut counts {
+        let value = args.next()?.parse::<u32>().ok()?;
+        *slot = value;
+        sum += value as u64;
+    }
+
+    if args.next().is_some() || sum != total {
+        return None;
+    }
+    Some(counts)
 }
 
 struct FixedBuf<'a> {
@@ -153,7 +172,7 @@ async fn dump<'d, D: Driver<'d>>(tx: &mut Sender<'d, D>) {
 }
 
 pub async fn task<'d, D: Driver<'d>>(mut rx: Receiver<'d, D>, mut tx: Sender<'d, D>) -> ! {
-    let mut line = [0u8; 32];
+    let mut line = [0u8; 640];
     let mut len = 0usize;
     let mut packet = [0u8; 64];
 
@@ -177,7 +196,7 @@ pub async fn task<'d, D: Driver<'d>>(mut rx: Receiver<'d, D>, mut tx: Sender<'d,
                             Some("help") => {
                                 write_chunks(
                                     &mut tx,
-                                    b"OK commands: dump help color [next|green|red|blue|white|amber|cyan|off|RRGGBB] clear confirm\n",
+                                    b"OK commands: dump help color [next|green|red|blue|white|amber|cyan|off|RRGGBB] import confirm <total> <42 counts> clear confirm\n",
                                 )
                                 .await;
                             }
@@ -199,6 +218,24 @@ pub async fn task<'d, D: Driver<'d>>(mut rx: Receiver<'d, D>, mut tx: Sender<'d,
                                     }
                                 }
                             },
+                            Some("import") => {
+                                if args.next() == Some("confirm") {
+                                    if let Some(counts) = parse_import(args) {
+                                        IMPORT_DONE.reset();
+                                        CONTROL.send(Control::Import(counts)).await;
+                                        IMPORT_DONE.wait().await;
+                                        write_chunks(&mut tx, b"OK imported\n").await;
+                                    } else {
+                                        write_chunks(&mut tx, b"ERR bad import\n").await;
+                                    }
+                                } else {
+                                    write_chunks(
+                                        &mut tx,
+                                        b"ERR use 'import confirm <total> <42 counts>'\n",
+                                    )
+                                    .await;
+                                }
+                            }
                             Some("clear") => {
                                 if args.next() == Some("confirm") && args.next().is_none() {
                                     CLEAR_DONE.reset();
