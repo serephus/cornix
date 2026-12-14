@@ -61,7 +61,7 @@ On v4.1, the half with USB plugged in becomes the main/central board; plug only 
 
 Counters are stored on the active main half. Switching which half is main uses that half's stored counters; they are not merged across halves.
 
-## Export
+## Export and import
 
 The main half exposes a USB CDC serial interface in addition to the keyboard. It accepts line-based commands:
 
@@ -73,12 +73,14 @@ color               # show the current LED color
 color next          # cycle through presets
 color green         # presets: green, red, blue, white, amber, cyan, off
 color 3366ff        # custom RRGGBB
+import confirm <total> <c0> ... <c41>
+                    # replace counters (import alone is rejected)
 clear confirm       # zero the counters (clear alone is rejected)
 ```
 
-Index order matches `src/keymap.rs`: 0–20 are the left half, 21–41 the right half.
+Index order matches `src/keymap.rs`: 0–20 are the left half, 21–41 the right half. Imported counts must fit in `u32`, and `<total>` must equal their sum.
 
-`color` is runtime-only; a reboot returns to `LED_COLOR` from `src/config.rs`. The color is carried in the split LED frame, so both halves change together. `clear confirm` zeroes RAM immediately and queues a flash save through the normal storage path.
+`color` is runtime-only; a reboot returns to `LED_COLOR` from `src/config.rs`. The color is carried in the split LED frame, so both halves change together. `clear confirm` and `import confirm` update RAM immediately and queue a flash save through the normal storage path.
 
 Use the included host tool (Python 3, no extra packages):
 
@@ -92,6 +94,10 @@ tools/cornix_freq.py --json
 # timestamped backup file
 tools/cornix_freq.py backup
 tools/cornix_freq.py backup --directory ~/key-stats
+
+# import JSON or CSV counters (backs up first; use --force to skip)
+tools/cornix_freq.py import dump.json
+tools/cornix_freq.py import counts.csv
 
 # LED color
 tools/cornix_freq.py color
@@ -108,6 +114,8 @@ tools/cornix_freq.py dump --port /dev/ttyACM0
 nix run .#freq -- --json
 nix run .#freq -- backup
 ```
+
+`import` accepts the JSON produced by `--json` or the `index,count` CSV produced by `dump`. It backs up the current counters before replacing them unless `--force` is used.
 
 The tool autodetects `/dev/serial/by-id/usb-*cornix*`, then `/dev/ttyACM*`. On Linux, your user usually needs to be in the `dialout` group to open the port.
 

@@ -68,6 +68,14 @@ async fn clear_counters(freq: &mut Frequency, is_left: bool) {
     send_leds(freq, is_left);
 }
 
+async fn import_counters(freq: &mut Frequency, counts: [u32; KEY_COUNT], is_left: bool) {
+    *freq = Frequency::new(counts);
+    freq.dirty = true;
+    export::publish(&freq.counts);
+    SAVES.send(freq.counts).await;
+    send_leds(freq, is_left);
+}
+
 #[embassy_executor::task]
 async fn storage_task(mut storage: storage::Storage) -> ! {
     loop {
@@ -139,6 +147,10 @@ async fn logic_task(initial: [u32; KEY_COUNT], is_left: bool) -> ! {
                 export::Control::Clear => {
                     clear_counters(&mut freq, is_left).await;
                     export::CLEAR_DONE.signal(());
+                }
+                export::Control::Import(counts) => {
+                    import_counters(&mut freq, counts, is_left).await;
+                    export::IMPORT_DONE.signal(());
                 }
                 export::Control::RefreshLeds => send_leds(&freq, is_left),
             },

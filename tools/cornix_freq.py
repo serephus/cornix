@@ -19,6 +19,7 @@ import argparse
 import csv
 import datetime
 import glob
+import io
 import json
 import os
 import select
@@ -95,6 +96,58 @@ def parse_response(raw: bytes) -> tuple[int, list[int]]:
     raise ValueError(f"unexpected response: {raw!r}")
 
 
+def read_import(path: str) -> tuple[int, list[int]]:
+    if path == "-":
+        raw = sys.stdin.read()
+    else:
+        with open(path, "r", newline="") as stream:
+            raw = stream.read()
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = None
+
+    if data is not None:
+        try:
+            raw_counts = data["counts"]
+            if not isinstance(raw_counts, list) or len(raw_counts) != KEY_COUNT:
+                raise ValueError(f"expected {KEY_COUNT} counts")
+            counts = [int(count) for count in raw_counts]
+            total = int(data.get("total", sum(counts)))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"invalid import JSON: {error}") from error
+    else:
+        reader = csv.DictReader(io.StringIO(raw))
+        fields = reader.fieldnames or []
+        if "index" not in fields or "count" not in fields:
+            raise ValueError("import file must be cornix JSON or index,count CSV")
+
+        counts = [0] * KEY_COUNT
+        seen = [False] * KEY_COUNT
+        for row in reader:
+            try:
+                index = int(row["index"])
+                count = int(row["count"])
+            except (TypeError, ValueError) as error:
+                raise ValueError("CSV rows must contain integer index and count") from error
+            if not 0 <= index < KEY_COUNT or seen[index]:
+                raise ValueError(f"bad or duplicate key index: {index}")
+            seen[index] = True
+            counts[index] = count
+
+        if not all(seen):
+            raise ValueError(f"missing key indices in CSV; expected 0..{KEY_COUNT - 1}")
+        total = sum(counts)
+
+    if any(count < 0 or count > 0xFFFF_FFFF for count in counts):
+        raise ValueError("counts must fit in u32")
+    if total != sum(counts):
+        raise ValueError(f"total mismatch: {total} != {sum(counts)}")
+
+    return total, counts
+
+
 def write_csv(stream, counts: list[int]) -> None:
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(["index", "count"])
@@ -127,13 +180,15 @@ def write_counts(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Dump, back up, clear, or recolor cornix over USB CDC.",
+        description="Dump, back up, import, clear, or recolor cornix over USB CDC.",
         epilog=(
             "examples:\n"
             "  tools/cornix_freq.py\n"
             "  tools/cornix_freq.py --json\n"
             "  tools/cornix_freq.py backup\n"
             "  tools/cornix_freq.py backup --directory ~/key-stats\n"
+            "  tools/cornix_freq.py import dump.json\n"
+            "  tools/cornix_freq.py import counts.csv\n"
             "  tools/cornix_freq.py color green\n"
             "  tools/cornix_freq.py color next\n"
             "  tools/cornix_freq.py clear\n"
@@ -144,14 +199,14 @@ def main() -> None:
     parser.add_argument(
         "command",
         nargs="?",
-        choices=("dump", "backup", "clear", "color"),
+        choices=("dump", "backup", "import", "clear", "color"),
         default="dump",
         help="action to perform (default: dump)",
     )
     parser.add_argument(
         "value",
         nargs="?",
-        help="color name or RRGGBB for the 'color' command",
+        help="color name/RRGGBB, or JSON/CSV file for 'import'",
     )
     parser.add_argument("--port", help="serial device; autodetects cornix by default")
     parser.add_argument(
@@ -163,12 +218,43 @@ def main() -> None:
         "--directory", default=".", help="directory for backup files"
     )
     parser.add_argument(
-        "--force", action="store_true", help="clear without writing a backup first"
+        "--force",
+        action="store_true",
+        help="clear or import without writing a backup first",
     )
     args = parser.parse_args()
 
-    if args.value and args.command != "color":
-        parser.error("a value is only valid with the 'color' command")
+    if args.value and args.command not in ("color", "import"):
+        parser.error("a value is only valid with the 'color' or 'import' command")
+
+    if args.command == "import":
+        if not args.value:
+            parser.error("import needs a JSON or CSV file")
+
+        try:
+            import_total, import_counts = read_import(args.value)
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"import failed: {error}")
+
+        port = find_port(args.port)
+        if not args.force:
+            current_total, current_counts = parse_response(
+                request(port, "dump", args.timeout)
+            )
+            path = args.output or backup_path(args)
+            write_counts(path, args.json, current_total, current_counts)
+
+        command = (
+            "import confirm "
+            + str(import_total)
+            + " "
+            + " ".join(map(str, import_counts))
+        )
+        text = response_text(request(port, command, args.timeout))
+        if text != "OK imported":
+            raise SystemExit(f"import failed: {text}")
+        print("OK imported")
+        return
 
     port = find_port(args.port)
 
