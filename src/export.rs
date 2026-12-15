@@ -5,7 +5,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use embassy_usb::class::cdc_acm::{Receiver, Sender};
+use embassy_usb::class::cdc_acm::device::{Receiver, Sender};
 use embassy_usb::driver::Driver;
 
 use crate::config::KEY_COUNT;
