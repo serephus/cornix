@@ -18,7 +18,7 @@ embassy-rp = { version = "0.10", features = [
     "unstable-pac",
 ] }
 embassy-time = "0.5"
-embassy-sync = "0.8"
+embassy-sync = "0.9"
 embassy-usb = { version = "0.6", default-features = false }
 embassy-futures = "0.1"
 smart-leds = "0.4"
