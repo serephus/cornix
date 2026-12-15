@@ -160,6 +160,7 @@ dependencies = [
  "embassy-sync 0.9.0",
  "embassy-time",
  "embassy-usb",
+ "embassy-usb-driver 0.2.2",
  "embedded-io-async 0.7.0",
  "fixed",
  "panic-halt",

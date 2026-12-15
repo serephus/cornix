@@ -5,9 +5,12 @@ use embassy_rp::peripherals::USB;
 use embassy_rp::usb as rp_usb;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_usb::class::{cdc_acm, hid};
+use embassy_usb::class::cdc_acm::device as cdc_acm;
+use embassy_usb::class::hid::device as hid;
+use embassy_usb::class::hid::{HidBootProtocol, HidSubclass};
 
 use crate::export;
+use crate::usb_compat::CompatDriver;
 
 bind_interrupts!(struct UsbIrqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
@@ -27,7 +30,7 @@ pub async fn usb_task(
 ) {
     let mut hid_state = hid::State::new();
     let mut cdc_state = cdc_acm::State::new();
-    let driver = rp_usb::Driver::new(usb, UsbIrqs);
+    let driver = CompatDriver::new(rp_usb::Driver::new(usb, UsbIrqs));
 
     let mut config = embassy_usb::Config::new(0x4653, 0x0004);
     config.manufacturer = Some("cornix");
@@ -55,12 +58,13 @@ pub async fn usb_task(
         request_handler: None,
         poll_ms: 10,
         max_packet_size: 8,
-        hid_subclass: hid::HidSubclass::Boot,
-        hid_boot_protocol: hid::HidBootProtocol::Keyboard,
+        hid_subclass: HidSubclass::Boot,
+        hid_boot_protocol: HidBootProtocol::Keyboard,
+        interface_name: None,
     };
 
     let mut writer = hid::HidWriter::<_, 8>::new(&mut builder, &mut hid_state, hid_config);
-    let cdc = cdc_acm::CdcAcmClass::new(&mut builder, &mut cdc_state, 64);
+    let cdc = cdc_acm::CdcAcmClass::new(&mut builder, &mut cdc_state, cdc_acm::Config::new());
     let mut device = builder.build();
     let (cdc_tx, cdc_rx) = cdc.split();
 
